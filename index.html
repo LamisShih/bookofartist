@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>手作立體書</title>
+<meta name="claude:search" content="一本手工拼貼書的立體電子書版本：像實體書一樣由右往左 3D 翻頁，可拖曳旋轉書本、從各個角度觀看。頁面來自實體作品的照片並校正顏色，附鉤織花書籤帶，有壓花、紮染布、毛線鉤織、大理石紋紙與手繪。類似互動翻頁書、數位作品集。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=LXGW+WenKai+TC:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--deep:#121736;--ink:#f6efd9;--soft:#b9bddc;--acc:#ffd23f}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--deep);color:var(--ink);font:16px/1.5 "LXGW WenKai TC","PingFang TC","Noto Sans TC",sans-serif;overflow:hidden}
+button{font:inherit;color:inherit;cursor:pointer}
+button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+#app{position:fixed;inset:0;display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+header{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;padding:16px 20px 6px;flex-wrap:wrap}
+h1{margin:0;font-size:clamp(28px,5vw,44px);line-height:1.05;font-weight:700}
+header p{margin:4px 0 0;color:var(--soft);font-size:15px}
+#stage{position:relative}
+#stage canvas{display:block;width:100%;height:100%;touch-action:none}
+#load{position:absolute;inset:0;display:grid;place-items:center;color:var(--soft);font-size:17px;pointer-events:none}
+#hint{position:absolute;left:50%;bottom:10px;transform:translateX(-50%);font-size:13px;color:var(--soft);background:#0008;padding:4px 12px;border-radius:99px;white-space:nowrap;transition:opacity .6s;pointer-events:none}
+#reset{background:#ffffff14;border:1px solid #ffffff30;border-radius:99px;padding:8px 16px;min-height:44px;font-size:15px}
+footer{padding:8px 12px 14px;display:grid;gap:8px}
+.bar{display:flex;align-items:center;justify-content:center;gap:12px}
+.nav{width:52px;height:52px;border-radius:50%;border:0;background:var(--acc);color:#1c2350;font-size:24px;font-weight:700;display:grid;place-items:center}
+.nav:disabled{opacity:.3;cursor:default}
+#label{min-width:8em;text-align:center;font-size:19px}
+#chips{display:flex;gap:8px;overflow-x:auto;scroll-snap-type:x mandatory;padding:2px 4px;justify-content:safe center;scrollbar-width:none}
+#chips button{flex:none;scroll-snap-align:center;width:40px;height:56px;border-radius:6px;border:2px solid transparent;padding:0;overflow:hidden;background:#000;opacity:.6}
+#chips button[aria-current=true]{border-color:var(--acc);opacity:1}
+#chips img{width:100%;height:100%;object-fit:cover;display:block}
+</style>
+<div id="app">
+<header>
+  <div>
+    <h1>手作立體書</h1>
+    <p>點右頁往後翻、點左頁往前翻．拖曳可旋轉書本</p>
+  </div>
+  <button id="reset" type="button">回正視角</button>
+</header>
+<div id="stage">
+  <div id="load">正在載入書頁… 0 / 19</div>
+  <div id="hint">點右半邊往後翻、左半邊往前翻</div>
+</div>
+<footer>
+  <div class="bar">
+    <button class="nav" id="prev" type="button" aria-label="上一頁">←</button>
+    <div id="label" aria-live="polite">封面</div>
+    <button class="nav" id="next" type="button" aria-label="下一頁">→</button>
+  </div>
+  <div id="chips" role="tablist" aria-label="跳到頁面"></div>
+</footer>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+{
+// each leaf: front = right-hand page, back = left-hand page once turned
+const leaves=[['cover','s1t'],['s1b','s2t'],['s2b','s3t'],['s3b','s4t'],['s4b','s5t'],['s5b','s6t'],['s6b','s7t'],['s7b','s8t']];
+const boardFront='s8b',boardBack='back';
+const N=leaves.length,LAST=N+1;
+const names=['封面',...Array.from({length:N},(_,i)=>`第 ${i+1} 跨頁`),'封底'];
+const thumbs=['cover',...leaves.map(l=>l[1]),'back'];
+
+const W=2.0,H=2.857,SEG=28,GAP=.014;   // portrait page
+const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
+const stage=document.getElementById('stage'),loadEl=document.getElementById('load');
+
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.outputEncoding=THREE.sRGBEncoding;
+renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+stage.prepend(renderer.domElement);
+
+const scene=new THREE.Scene();scene.background=new THREE.Color('#1c2350');
+const camera=new THREE.PerspectiveCamera(35,1,.1,100);
+const controls=new THREE.OrbitControls(camera,renderer.domElement);
+controls.enablePan=false;controls.enableDamping=true;controls.dampingFactor=.08;controls.minDistance=3;controls.maxDistance=16;
+
+scene.add(new THREE.HemisphereLight('#fff6e6','#2a3270',.75));
+const sun=new THREE.DirectionalLight('#fff3dc',.75);
+sun.position.set(-4,4,7);sun.castShadow=true;sun.shadow.mapSize.set(2048,2048);sun.shadow.bias=-.0008;sun.shadow.normalBias=.02;
+Object.assign(sun.shadow.camera,{left:-4,right:4,top:4,bottom:-4,near:1,far:20});scene.add(sun);
+const wall=new THREE.Mesh(new THREE.PlaneGeometry(40,40),new THREE.ShadowMaterial({opacity:.35}));
+wall.position.z=-.35;wall.receiveShadow=true;scene.add(wall);
+
+const turner=new THREE.Group(),book=new THREE.Group();scene.add(turner);turner.add(book);
+
+const loader=new THREE.TextureLoader();let loaded=0;const total=19;
+const tex=n=>loader.load(`img/${n.includes('.')?n:n+'.jpg'}`,()=>{loaded++;loadEl.textContent=`正在載入書頁… ${loaded} / ${total}`;if(loaded>=total)loadEl.remove()},undefined,()=>{loadEl.textContent='有書頁載入失敗，請重新整理'});
+const mat=n=>{const t=tex(n);t.encoding=THREE.sRGBEncoding;t.anisotropy=renderer.capabilities.getMaxAnisotropy();return new THREE.MeshStandardMaterial({map:t,roughness:.92,metalness:0})};
+
+// bendable sheet: columns run from the spine (d=0) to the outer edge (d=W)
+function makeSheet(back){
+  const g=new THREE.BufferGeometry(),cols=SEG+1;
+  const pos=new Float32Array(cols*2*3),uv=new Float32Array(cols*2*2),idx=[];
+  for(let j=0;j<cols;j++)for(let k=0;k<2;k++){const i=j*2+k,d=j/SEG;uv[i*2]=back?1-d:d;uv[i*2+1]=k}
+  for(let j=0;j<SEG;j++){const a=j*2,b=a+1,c=a+2,e=a+3;back?idx.push(a,b,c,c,b,e):idx.push(a,c,b,c,e,b)}
+  g.setIndex(idx);g.setAttribute('position',new THREE.BufferAttribute(pos,3));g.setAttribute('uv',new THREE.BufferAttribute(uv,2));
+  return g;
+}
+const L=leaves.map(([f,b])=>{
+  const gf=makeSheet(false),gb=makeSheet(true);
+  for(const [g,n] of [[gf,f],[gb,b]]){const m=new THREE.Mesh(g,mat(n));m.castShadow=m.receiveShadow=true;book.add(m)}
+  return{gf,gb,th:0,tw:null,dirty:true};
+});
+
+// back board (right side)
+const board=new THREE.Mesh(new THREE.BoxGeometry(W+.06,H+.08,.05),new THREE.MeshStandardMaterial({color:'#15121a',roughness:1}));
+board.position.set(W/2,0,-.026);board.castShadow=board.receiveShadow=true;book.add(board);
+const bf=new THREE.Mesh(new THREE.PlaneGeometry(W,H),mat(boardFront));bf.position.set(W/2,0,.001);bf.receiveShadow=true;book.add(bf);
+const bbG=new THREE.PlaneGeometry(W+.06,H+.08);bbG.rotateY(Math.PI);
+const bb=new THREE.Mesh(bbG,mat(boardBack));bb.position.set(W/2,0,-.0525);book.add(bb);
+
+// bookmark: yarn leaves the head of the spine, crochet flower at its end
+{
+  const top=H/2,zt=N*GAP+.02;
+  const yarn=new THREE.CatmullRomCurve3([[.06,top-.25,zt],[.1,top+.02,zt],[.28,top+.3,.06],[.52,top+.5,.03],[.62,top+.66,.03]].map(p=>new THREE.Vector3(...p)));
+  const ym=new THREE.Mesh(new THREE.TubeGeometry(yarn,60,.018,8,false),new THREE.MeshStandardMaterial({color:'#f1eee8',roughness:1}));
+  ym.castShadow=true;book.add(ym);
+  const t=tex('bookmark.png');t.encoding=THREE.sRGBEncoding;
+  const fm=new THREE.Mesh(new THREE.PlaneGeometry(.62,.64),new THREE.MeshStandardMaterial({map:t,transparent:true,alphaTest:.4,side:THREE.DoubleSide,roughness:1}));
+  fm.customDepthMaterial=new THREE.MeshDepthMaterial({depthPacking:THREE.RGBADepthPacking,map:t,alphaTest:.4});
+  fm.position.set(.78,top+.86,.04);fm.rotation.z=-.35;fm.castShadow=true;book.add(fm);
+}
+
+// th: 0 = lying on the right, PI = turned to the left
+function shape(l,i){
+  const th=l.th,p=th/Math.PI;
+  const z0=(N-i)*GAP*(1-p)+(i+1)*GAP*p+.004;
+  const curl=.85*Math.sin(th);
+  const pf=l.gf.attributes.position.array,pb=l.gb.attributes.position.array;
+  let x=0,z=z0;const ds=W/SEG;
+  for(let j=0;j<=SEG;j++){
+    const t=j/SEG,a=th-curl*t*t;
+    const nx=-Math.sin(a)*.0015,nz=Math.cos(a)*.0015;
+    for(let k=0;k<2;k++){const y=(k-.5)*H,i3=(j*2+k)*3;
+      pf[i3]=x+nx;pf[i3+1]=y;pf[i3+2]=z+nz;
+      pb[i3]=x-nx;pb[i3+1]=y;pb[i3+2]=z-nz}
+    if(j<SEG){const am=th-curl*((j+.5)/SEG)**2;x+=Math.cos(am)*ds;z+=Math.sin(am)*ds}
+  }
+  for(const g of[l.gf,l.gb]){g.attributes.position.needsUpdate=true;g.computeVertexNormals();g.computeBoundingSphere()}
+}
+
+let state=0,turn=0,turnTw=null,shift=-W/2;
+const ease=t=>t<.5?4*t*t*t:1-(-2*t+2)**3/2;
+const DUR=reduce?1:950;
+function go(s){
+  s=Math.max(0,Math.min(LAST,s));if(s===state)return;
+  const prev=state;state=s;const now=performance.now();
+  const spread=s===LAST?0:s,pS=prev===LAST?0:prev;
+  const order=[];L.forEach((l,i)=>{const to=i<spread?Math.PI:0;if(Math.abs(l.th-to)>1e-4||l.tw)order.push([i,to])});
+  if(spread<pS)order.reverse();
+  const stg=reduce?0:140;
+  order.forEach(([i,to],n)=>{const l=L[i];l.tw={from:l.th,to,t0:now+n*stg}});
+  const tTo=s===LAST?Math.PI:0;
+  if(turn!==tTo)turnTw={from:turn,to:tTo,t0:now+(s===LAST?order.length*stg+DUR*.5:0)};
+  ui();save();
+}
+function step(now){
+  L.forEach((l,i)=>{
+    if(l.tw){const t=Math.min(1,Math.max(0,(now-l.tw.t0)/DUR));l.th=l.tw.from+(l.tw.to-l.tw.from)*ease(t);l.dirty=true;if(t>=1)l.tw=null}
+    if(l.dirty){shape(l,i);l.dirty=false}
+  });
+  if(turnTw){const t=Math.min(1,Math.max(0,(now-turnTw.t0)/(DUR*1.1)));turn=turnTw.from+(turnTw.to-turnTw.from)*ease(t);if(t>=1)turnTw=null}
+  turner.rotation.y=turn;
+  const open=Math.min(1,L[0].th/Math.PI);
+  shift+=(-W/2*(1-open)-shift)*.12;book.position.x=shift;
+}
+
+let moved=false;
+function frame(reset){
+  const w=stage.clientWidth,h=stage.clientHeight;if(!w||!h)return;
+  renderer.setSize(w,h,false);camera.aspect=w/h;camera.updateProjectionMatrix();
+  const vf=THREE.MathUtils.degToRad(camera.fov)/2,hf=Math.atan(Math.tan(vf)*camera.aspect);
+  const dist=Math.max(H*.82/Math.tan(vf),W*1.08/Math.tan(hf))+.3;
+  if(reset){camera.position.set(dist*.05,-dist*.18+.42,dist*.98);controls.target.set(0,.42,0);controls.update()}
+}
+new ResizeObserver(()=>frame(!moved)).observe(stage);
+controls.addEventListener('start',()=>{moved=true;hideHint()});
+document.getElementById('reset').onclick=()=>{moved=false;frame(true)};
+
+let down=null;
+renderer.domElement.addEventListener('pointerdown',e=>{down={x:e.clientX,y:e.clientY,t:performance.now()}});
+renderer.domElement.addEventListener('pointerup',e=>{
+  if(!down)return;const d=Math.hypot(e.clientX-down.x,e.clientY-down.y);
+  if(d<8&&performance.now()-down.t<500){const r=renderer.domElement.getBoundingClientRect();go(state+((e.clientX-r.left)>r.width/2?1:-1));hideHint()}
+  down=null;
+});
+const hintEl=document.getElementById('hint');
+function hideHint(){hintEl.style.opacity=0}
+setTimeout(hideHint,6000);
+
+const prevB=document.getElementById('prev'),nextB=document.getElementById('next'),label=document.getElementById('label'),chips=document.getElementById('chips');
+chips.innerHTML=thumbs.map((t,i)=>`<button type="button" role="tab" data-i="${i}" aria-label="${names[i]}"><img src="img/${t}.jpg" alt="" loading="lazy"></button>`).join('');
+chips.onclick=e=>{const b=e.target.closest('button');if(b)go(+b.dataset.i)};
+prevB.onclick=()=>go(state-1);nextB.onclick=()=>go(state+1);
+addEventListener('keydown',e=>{
+  if(/Arrow(Right|Down)|PageDown/.test(e.key)){e.preventDefault();go(state+1)}
+  else if(/Arrow(Left|Up)|PageUp/.test(e.key)){e.preventDefault();go(state-1)}
+});
+function ui(){
+  label.textContent=names[state];prevB.disabled=state===0;nextB.disabled=state===LAST;
+  chips.querySelectorAll('button').forEach((b,i)=>{const on=i===state;b.setAttribute('aria-current',on);if(on)b.scrollIntoView({block:'nearest',inline:'center',behavior:reduce?'auto':'smooth'})});
+}
+function save(){try{localStorage.setItem('flipbook-page',state)}catch(e){}}
+window.claude?.hot?.snapshot?.(()=>({state}));
+
+function loop(now){requestAnimationFrame(loop);step(now);controls.update();renderer.render(scene,camera)}
+frame(true);
+L.forEach((l,i)=>shape(l,i));
+const start=d=>{let s=d?.state;if(s==null){try{s=+localStorage.getItem('flipbook-page')||0}catch(e){s=0}}if(s)go(s);else ui()};
+window.claude?.hot?.ready?window.claude.hot.ready(start):start(window.claude?.hot?.data);
+
+requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>
